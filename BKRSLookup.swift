@@ -1,6 +1,7 @@
 import Cocoa
 import WebKit
 import ApplicationServices
+import Carbon
 
 private let bkrsHome = URL(string: "https://bkrs.info/")!
 private let bkrsWord = "https://bkrs.info/slovo.php?ch="
@@ -113,8 +114,206 @@ enum AppSettings {
         set { UserDefaults.standard.set(newValue, forKey: zoomKey) }
     }
 
+    private static let hotKeyCodeKey = "hotKeyCode"
+    private static let hotKeyModifiersKey = "hotKeyModifiers"
+    private static let hotKeyDisabledKey = "hotKeyDisabled"
+
+    static var hotKey: Shortcut? {
+        get {
+            let defaults = UserDefaults.standard
+            if defaults.bool(forKey: hotKeyDisabledKey) { return nil }
+            guard let code = defaults.object(forKey: hotKeyCodeKey) as? Int,
+                  let modifiers = defaults.object(forKey: hotKeyModifiersKey) as? Int else { return .defaultValue }
+            return Shortcut(keyCode: UInt32(code), modifiers: NSEvent.ModifierFlags(rawValue: UInt(modifiers)))
+        }
+        set {
+            let defaults = UserDefaults.standard
+            defaults.set(newValue == nil, forKey: hotKeyDisabledKey)
+            if let newValue {
+                defaults.set(Int(newValue.keyCode), forKey: hotKeyCodeKey)
+                defaults.set(Int(newValue.modifiers.rawValue), forKey: hotKeyModifiersKey)
+            }
+        }
+    }
+
     private static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {
         min(max(value, range.lowerBound), range.upperBound)
+    }
+}
+
+struct Shortcut: Equatable {
+    static let relevantModifiers: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
+    static let defaultValue = Shortcut(keyCode: UInt32(kVK_ANSI_B), modifiers: .option)
+
+    let keyCode: UInt32
+    let modifiers: NSEvent.ModifierFlags
+
+    init(keyCode: UInt32, modifiers: NSEvent.ModifierFlags) {
+        self.keyCode = keyCode
+        self.modifiers = modifiers.intersection(Shortcut.relevantModifiers)
+    }
+
+    var carbonModifiers: UInt32 {
+        var result = 0
+        if modifiers.contains(.command) { result |= cmdKey }
+        if modifiers.contains(.option) { result |= optionKey }
+        if modifiers.contains(.control) { result |= controlKey }
+        if modifiers.contains(.shift) { result |= shiftKey }
+        return UInt32(result)
+    }
+
+    var displayString: String {
+        var result = ""
+        if modifiers.contains(.control) { result += "⌃" }
+        if modifiers.contains(.option) { result += "⌥" }
+        if modifiers.contains(.shift) { result += "⇧" }
+        if modifiers.contains(.command) { result += "⌘" }
+        return result + (Shortcut.keyNames[Int(keyCode)] ?? "#\(keyCode)")
+    }
+
+    private static let keyNames: [Int: String] = Dictionary(keyNamePairs, uniquingKeysWith: { first, _ in first })
+
+    private static let keyNamePairs: [(Int, String)] = [
+        (kVK_ANSI_A, "A"), (kVK_ANSI_B, "B"), (kVK_ANSI_C, "C"), (kVK_ANSI_D, "D"), (kVK_ANSI_E, "E"),
+        (kVK_ANSI_F, "F"), (kVK_ANSI_G, "G"), (kVK_ANSI_H, "H"), (kVK_ANSI_I, "I"), (kVK_ANSI_J, "J"),
+        (kVK_ANSI_K, "K"), (kVK_ANSI_L, "L"), (kVK_ANSI_M, "M"), (kVK_ANSI_N, "N"), (kVK_ANSI_O, "O"),
+        (kVK_ANSI_P, "P"), (kVK_ANSI_Q, "Q"), (kVK_ANSI_R, "R"), (kVK_ANSI_S, "S"), (kVK_ANSI_T, "T"),
+        (kVK_ANSI_U, "U"), (kVK_ANSI_V, "V"), (kVK_ANSI_W, "W"), (kVK_ANSI_X, "X"), (kVK_ANSI_Y, "Y"),
+        (kVK_ANSI_Z, "Z"),
+        (kVK_ANSI_0, "0"), (kVK_ANSI_1, "1"), (kVK_ANSI_2, "2"), (kVK_ANSI_3, "3"), (kVK_ANSI_4, "4"),
+        (kVK_ANSI_5, "5"), (kVK_ANSI_6, "6"), (kVK_ANSI_7, "7"), (kVK_ANSI_8, "8"), (kVK_ANSI_9, "9"),
+        (kVK_ANSI_Minus, "-"), (kVK_ANSI_Equal, "="), (kVK_ANSI_LeftBracket, "["), (kVK_ANSI_RightBracket, "]"),
+        (kVK_ANSI_Semicolon, ";"), (kVK_ANSI_Quote, "'"), (kVK_ANSI_Backslash, "\\"), (kVK_ANSI_Comma, ","),
+        (kVK_ANSI_Period, "."), (kVK_ANSI_Slash, "/"), (kVK_ANSI_Grave, "`"),
+        (kVK_Return, "↩"), (kVK_Tab, "⇥"), (kVK_Space, "Space"), (kVK_Delete, "⌫"), (kVK_ForwardDelete, "⌦"),
+        (kVK_Escape, "⎋"), (kVK_Home, "↖"), (kVK_End, "↘"), (kVK_PageUp, "⇞"), (kVK_PageDown, "⇟"),
+        (kVK_LeftArrow, "←"), (kVK_RightArrow, "→"), (kVK_UpArrow, "↑"), (kVK_DownArrow, "↓"),
+        (kVK_F1, "F1"), (kVK_F2, "F2"), (kVK_F3, "F3"), (kVK_F4, "F4"), (kVK_F5, "F5"), (kVK_F6, "F6"),
+        (kVK_F7, "F7"), (kVK_F8, "F8"), (kVK_F9, "F9"), (kVK_F10, "F10"), (kVK_F11, "F11"), (kVK_F12, "F12"),
+    ]
+}
+
+private func hotKeyEventHandler(_ call: EventHandlerCallRef?, _ event: EventRef?, _ userData: UnsafeMutableRawPointer?) -> OSStatus {
+    DispatchQueue.main.async {
+        MainActor.assumeIsolated { HotKeyManager.shared.fire() }
+    }
+    return noErr
+}
+
+@MainActor
+final class HotKeyManager {
+    static let shared = HotKeyManager()
+
+    var onPress: (() -> Void)?
+    private var hotKeyRef: EventHotKeyRef?
+    private var handlerInstalled = false
+
+    @discardableResult
+    func register(_ shortcut: Shortcut?) -> Bool {
+        installHandlerIfNeeded()
+        unregister()
+        guard let shortcut else { return true }
+
+        var ref: EventHotKeyRef?
+        let id = EventHotKeyID(signature: OSType(0x424B5253), id: 1)
+        let status = RegisterEventHotKey(shortcut.keyCode, shortcut.carbonModifiers, id, GetApplicationEventTarget(), 0, &ref)
+        guard status == noErr else { return false }
+        hotKeyRef = ref
+        return true
+    }
+
+    func unregister() {
+        if let hotKeyRef {
+            UnregisterEventHotKey(hotKeyRef)
+            self.hotKeyRef = nil
+        }
+    }
+
+    fileprivate func fire() {
+        onPress?()
+    }
+
+    private func installHandlerIfNeeded() {
+        guard !handlerInstalled else { return }
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), hotKeyEventHandler, 1, &spec, nil, nil)
+        handlerInstalled = true
+    }
+}
+
+final class ShortcutRecorder: NSButton {
+    var shortcut: Shortcut? {
+        didSet { updateTitle() }
+    }
+    var onChange: ((Shortcut?) -> Void)?
+    var onRecordingChange: ((Bool) -> Void)?
+
+    private var monitor: Any?
+
+    init() {
+        super.init(frame: .zero)
+        bezelStyle = .rounded
+        target = self
+        action = #selector(toggleRecording)
+        updateTitle()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func stopRecording() {
+        guard let monitor else { return }
+        NSEvent.removeMonitor(monitor)
+        self.monitor = nil
+        updateTitle()
+        onRecordingChange?(false)
+    }
+
+    @objc private func toggleRecording() {
+        if monitor == nil {
+            startRecording()
+        } else {
+            stopRecording()
+        }
+    }
+
+    private func startRecording() {
+        onRecordingChange?(true)
+        title = "Нажми сочетание…"
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            self?.handle(event)
+            return nil
+        }
+    }
+
+    private func handle(_ event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection(Shortcut.relevantModifiers)
+        let keyCode = Int(event.keyCode)
+
+        if modifiers.isEmpty && keyCode == kVK_Escape {
+            stopRecording()
+            return
+        }
+        if modifiers.isEmpty && (keyCode == kVK_Delete || keyCode == kVK_ForwardDelete) {
+            shortcut = nil
+            onChange?(nil)
+            stopRecording()
+            return
+        }
+        guard !modifiers.intersection([.command, .option, .control]).isEmpty else {
+            NSSound.beep()
+            return
+        }
+
+        let newShortcut = Shortcut(keyCode: UInt32(keyCode), modifiers: modifiers)
+        shortcut = newShortcut
+        onChange?(newShortcut)
+        stopRecording()
+    }
+
+    private func updateTitle() {
+        title = shortcut?.displayString ?? "Не задано"
     }
 }
 
@@ -142,14 +341,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return popover
     }()
 
-    private lazy var menu: NSMenu = {
+    private var menu: NSMenu {
         let menu = NSMenu()
         menu.addItem(withTitle: "Настройки…", action: #selector(openSettings), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Открыть БКРС в браузере", action: #selector(openHome), keyEquivalent: "").target = self
+        if !AXIsProcessTrusted() {
+            menu.addItem(withTitle: "Разрешить чтение выделения…", action: #selector(requestAccessibility), keyEquivalent: "").target = self
+        }
         menu.addItem(.separator())
         menu.addItem(withTitle: "Выйти", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "").target = NSApp
         return menu
-    }()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMainMenu()
@@ -175,7 +377,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.servicesProvider = self
         NSUpdateDynamicServices()
 
-        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        HotKeyManager.shared.onPress = { [weak self] in
+            self?.togglePopover()
+        }
+        HotKeyManager.shared.register(AppSettings.hotKey)
     }
 
     @objc private func statusItemClicked() {
@@ -188,9 +393,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        togglePopover()
+    }
+
+    private func togglePopover() {
         if popover.isShown {
             popover.performClose(nil)
             return
+        }
+
+        if !AXIsProcessTrusted() && !UserDefaults.standard.bool(forKey: "accessibilityAsked") {
+            UserDefaults.standard.set(true, forKey: "accessibilityAsked")
+            requestAccessibility()
         }
 
         var selection = ""
@@ -206,6 +420,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             searchController.search(selection)
         }
+    }
+
+    @objc private func requestAccessibility() {
+        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
     }
 
     @objc private func openHome() {
@@ -271,6 +489,8 @@ final class SearchViewController: NSViewController, WKNavigationDelegate, WKUIDe
     private let widthLabel = NSTextField(labelWithString: "")
     private let heightLabel = NSTextField(labelWithString: "")
     private let zoomLabel = NSTextField(labelWithString: "")
+    private let shortcutRecorder = ShortcutRecorder()
+    private let shortcutHint = NSTextField(wrappingLabelWithString: "")
 
     private var widthConstraint: NSLayoutConstraint!
     private var heightConstraint: NSLayoutConstraint!
@@ -345,6 +565,11 @@ final class SearchViewController: NSViewController, WKNavigationDelegate, WKUIDe
         view.window?.makeFirstResponder(field)
     }
 
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        shortcutRecorder.stopRecording()
+    }
+
     func prefill(_ text: String?) {
         _ = view
         field.stringValue = normalized(text)
@@ -363,6 +588,8 @@ final class SearchViewController: NSViewController, WKNavigationDelegate, WKUIDe
         _ = view
         if visible {
             syncSliders()
+        } else {
+            shortcutRecorder.stopRecording()
         }
         settingsPanel.isHidden = !visible
         webView.isHidden = visible
@@ -386,10 +613,35 @@ final class SearchViewController: NSViewController, WKNavigationDelegate, WKUIDe
         configure(heightSlider, range: AppSettings.heightRange, action: #selector(sizeSliderChanged))
         configure(zoomSlider, range: AppSettings.zoomRange, action: #selector(zoomSliderChanged))
 
+        shortcutRecorder.shortcut = AppSettings.hotKey
+        shortcutRecorder.onChange = { shortcut in
+            AppSettings.hotKey = shortcut
+        }
+        shortcutRecorder.onRecordingChange = { [weak self] recording in
+            if recording {
+                HotKeyManager.shared.unregister()
+            } else {
+                self?.applyHotKey()
+            }
+        }
+        shortcutRecorder.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        shortcutRecorder.widthAnchor.constraint(equalToConstant: 150).isActive = true
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        let shortcutRow = NSStackView(views: [titleLabel("Горячая клавиша"), shortcutRecorder, spacer])
+        shortcutRow.orientation = .horizontal
+        shortcutRow.spacing = 8
+
+        shortcutHint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        updateShortcutHint(failed: false)
+
         let rows: [NSView] = [
             settingsRow("Ширина", widthSlider, widthLabel),
             settingsRow("Высота", heightSlider, heightLabel),
             settingsRow("Масштаб", zoomSlider, zoomLabel),
+            shortcutRow,
+            shortcutHint,
         ]
 
         let reset = NSButton(title: "По умолчанию", target: self, action: #selector(resetToDefaults))
@@ -399,20 +651,42 @@ final class SearchViewController: NSViewController, WKNavigationDelegate, WKUIDe
         settingsPanel.orientation = .vertical
         settingsPanel.alignment = .trailing
         settingsPanel.spacing = 8
+        settingsPanel.setCustomSpacing(16, after: rows[2])
         for view in rows {
             view.widthAnchor.constraint(equalTo: settingsPanel.widthAnchor).isActive = true
         }
     }
 
+    private func titleLabel(_ title: String) -> NSTextField {
+        let label = NSTextField(labelWithString: title)
+        label.widthAnchor.constraint(equalToConstant: 120).isActive = true
+        return label
+    }
+
+    private func applyHotKey() {
+        let registered = HotKeyManager.shared.register(AppSettings.hotKey)
+        shortcutRecorder.shortcut = AppSettings.hotKey
+        updateShortcutHint(failed: !registered)
+    }
+
+    private func updateShortcutHint(failed: Bool) {
+        if failed {
+            shortcutHint.stringValue = "Не удалось назначить: сочетание занято другим приложением."
+            shortcutHint.textColor = .systemRed
+        } else {
+            shortcutHint.stringValue = "Нажми на кнопку и введи сочетание. Delete — отключить, Esc — отмена."
+            shortcutHint.textColor = .secondaryLabelColor
+        }
+    }
+
     private func settingsRow(_ title: String, _ slider: NSSlider, _ valueLabel: NSTextField) -> NSStackView {
-        let titleLabel = NSTextField(labelWithString: title)
-        titleLabel.widthAnchor.constraint(equalToConstant: 70).isActive = true
+        let label = titleLabel(title)
         valueLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
         valueLabel.alignment = .right
         valueLabel.widthAnchor.constraint(equalToConstant: 60).isActive = true
         slider.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let row = NSStackView(views: [titleLabel, slider, valueLabel])
+        let row = NSStackView(views: [label, slider, valueLabel])
         row.orientation = .horizontal
         row.distribution = .fill
         row.spacing = 8
@@ -450,6 +724,9 @@ final class SearchViewController: NSViewController, WKNavigationDelegate, WKUIDe
         AppSettings.size = AppSettings.defaultSize
         AppSettings.zoom = AppSettings.defaultZoom
         webView.pageZoom = AppSettings.defaultZoom
+        shortcutRecorder.stopRecording()
+        AppSettings.hotKey = .defaultValue
+        applyHotKey()
         syncSliders()
     }
 
@@ -464,6 +741,7 @@ final class SearchViewController: NSViewController, WKNavigationDelegate, WKUIDe
         widthSlider.doubleValue = Double(size.width)
         heightSlider.doubleValue = Double(size.height)
         zoomSlider.doubleValue = AppSettings.zoom
+        shortcutRecorder.shortcut = AppSettings.hotKey
         updateLabels()
     }
 
