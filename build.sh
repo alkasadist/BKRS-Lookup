@@ -4,18 +4,18 @@ cd "$(dirname "$0")"
 
 APP="BKRS Lookup.app"
 BIN="BKRSLookup"
-TARGET="$(uname -m)-apple-macos14.0"
-SIGN_ID="${SIGN_ID:-$(security find-identity -p codesigning | grep -o '"Apple Development: [^"]*"' | head -1 | tr -d '"')}"
-SIGN_ID="${SIGN_ID:--}"
-
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+mkdir -p "$TMP/$APP/Contents/MacOS" "$TMP/$APP/Contents/Resources"
+for arch in arm64 x86_64; do
+    xcrun --sdk macosx swiftc -O -parse-as-library -target "$arch-apple-macos14.0" \
+        BKRSLookup.swift -o "$TMP/$arch"
+done
+xcrun lipo -create "$TMP/arm64" "$TMP/x86_64" -output "$TMP/$APP/Contents/MacOS/$BIN"
+cp Info.plist "$TMP/$APP/Contents/Info.plist"
+cp AppIcon.icns "$TMP/$APP/Contents/Resources/"
+codesign --force --sign "${SIGN_ID:--}" "$TMP/$APP"
+codesign --verify --strict --all-architectures "$TMP/$APP"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-
-xcrun --sdk macosx swiftc -O -parse-as-library -target "$TARGET" \
-    BKRSLookup.swift -o "$APP/Contents/MacOS/$BIN"
-
-cp Info.plist "$APP/Contents/Info.plist"
-cp AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
-codesign --force --sign "$SIGN_ID" "$APP"
-
-echo "Готово: $APP (подпись: $SIGN_ID)"
+mv "$TMP/$APP" "$APP"
+echo "Готово: $APP"

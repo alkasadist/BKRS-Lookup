@@ -1,0 +1,31 @@
+name: Выпуск BKRS Lookup
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Проверить версию и собрать образ
+        run: |
+          version=$(plutil -extract CFBundleShortVersionString raw Info.plist)
+          test "$GITHUB_REF_NAME" = "v$version"
+          ./package.sh
+          for arch in arm64 x86_64; do
+            lipo -archs "BKRS Lookup.app/Contents/MacOS/BKRSLookup" | grep -qw "$arch"
+          done
+      - name: Опубликовать релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" BKRS-Lookup.dmg \
+            --verify-tag --title "BKRS Lookup ${GITHUB_REF_NAME#v}" \
+            --notes "Для macOS 14 и новее, Apple Silicon и Intel. [Установка и первый запуск](https://github.com/$GITHUB_REPOSITORY#установка-и-первый-запуск)"
