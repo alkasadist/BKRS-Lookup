@@ -26,6 +26,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          awk -v version="${GITHUB_REF_NAME#v}" '
+            /^## / { if (found) exit; found = ($2 == version); next }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md
+          printf '\nДля macOS 14 и новее, Apple Silicon и Intel. [Установка и первый запуск](https://github.com/%s#установка-и-первый-запуск)\n' "$GITHUB_REPOSITORY" >> notes.md
           gh release create "$GITHUB_REF_NAME" BKRS-Lookup.dmg \
             --verify-tag --title "BKRS Lookup ${GITHUB_REF_NAME#v}" \
-            --notes "Для macOS 14 и новее, Apple Silicon и Intel. [Установка и первый запуск](https://github.com/$GITHUB_REPOSITORY#установка-и-первый-запуск)"
+            --notes-file notes.md

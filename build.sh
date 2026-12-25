@@ -9,7 +9,7 @@ trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/$APP/Contents/MacOS" "$TMP/$APP/Contents/Resources"
 for arch in arm64 x86_64; do
     xcrun --sdk macosx swiftc -O -parse-as-library -target "$arch-apple-macos14.0" \
-        BKRSLookup.swift -o "$TMP/$arch"
+        BKRSLookup.swift ImageLookup.swift -o "$TMP/$arch"
 done
 xcrun lipo -create "$TMP/arm64" "$TMP/x86_64" -output "$TMP/$APP/Contents/MacOS/$BIN"
 cp Info.plist "$TMP/$APP/Contents/Info.plist"

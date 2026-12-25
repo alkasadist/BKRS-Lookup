@@ -67,7 +67,7 @@ private let placeholderHTML = """
 body { margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center;
        font: 14px -apple-system, sans-serif; color: gray; text-align: center; padding: 0 24px; }
 </style></head>
-<body>Выдели иероглиф и нажми 书<br>или введи слово в поле выше</body></html>
+<body>Введи слово или вставь фото с иероглифами (⌘V).<br>Для поиска по выделению нажми 书.</body></html>
 """
 
 @main
@@ -476,11 +476,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-final class SearchViewController: NSViewController, WKNavigationDelegate, WKUIDelegate {
+final class SearchViewController: NSViewController, NSTextFieldDelegate, WKNavigationDelegate, WKUIDelegate {
     var onCancel: (() -> Void)?
 
     private let field = NSTextField()
     private let gearButton = NSButton()
+    private let imageHint = NSTextField(labelWithString: "")
+    private var isImageQuery = false
+    private var recognition: Task<Void, Never>?
+    private var pasteMonitor: Any?
 
     private let settingsPanel = NSStackView()
     private let widthSlider = NSSlider()
@@ -510,7 +514,11 @@ final class SearchViewController: NSViewController, WKNavigationDelegate, WKUIDe
     override func loadView() {
         field.placeholderString = "Иероглиф или слово"
         field.font = .systemFont(ofSize: 18)
+        field.delegate = self
         field.target = self
+        field.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.action = #selector(submit)
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
@@ -523,14 +531,30 @@ final class SearchViewController: NSViewController, WKNavigationDelegate, WKUIDe
         gearButton.target = self
         gearButton.action = #selector(toggleSettings)
 
-        let searchRow = NSStackView(views: [field, searchButton, gearButton])
+        let pasteButton = NSButton()
+        pasteButton.image = NSImage(systemSymbolName: "photo", accessibilityDescription: "Вставить фото")
+        pasteButton.bezelStyle = .rounded
+        pasteButton.target = self
+        pasteButton.action = #selector(pastePhoto)
+        pasteButton.toolTip = "Распознать иероглифы на фото из буфера обмена (⌘V)"
+
+        let searchRow = NSStackView(views: [field, pasteButton, searchButton, gearButton])
         searchRow.orientation = .horizontal
         searchRow.spacing = 8
+
+        imageHint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        imageHint.textColor = .secondaryLabelColor
+        imageHint.isHidden = true
+        let header = NSStackView(views: [searchRow, imageHint])
+        header.orientation = .vertical
+        header.alignment = .leading
+        header.spacing = 4
+        searchRow.widthAnchor.constraint(equalTo: header.widthAnchor).isActive = true
 
         buildSettingsPanel()
 
         let container = NSView()
-        for subview in [searchRow, settingsPanel, webView] as [NSView] {
+        for subview in [header, settingsPanel, webView] as [NSView] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(subview)
         }
@@ -542,13 +566,13 @@ final class SearchViewController: NSViewController, WKNavigationDelegate, WKUIDe
         NSLayoutConstraint.activate([
             widthConstraint,
             heightConstraint,
-            searchRow.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
-            searchRow.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
-            searchRow.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
-            settingsPanel.topAnchor.constraint(equalTo: searchRow.bottomAnchor, constant: 12),
+            header.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
+            header.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
+            header.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+            settingsPanel.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 12),
             settingsPanel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
             settingsPanel.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
-            webView.topAnchor.constraint(equalTo: searchRow.bottomAnchor, constant: 12),
+            webView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 12),
             webView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             webView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
@@ -562,22 +586,40 @@ final class SearchViewController: NSViewController, WKNavigationDelegate, WKUIDe
 
     override func viewDidAppear() {
         super.viewDidAppear()
+        // Handle image paste even when the dictionary page has focus.
+        pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.window === self.view.window, self.settingsPanel.isHidden,
+                  event.modifierFlags.intersection(Shortcut.relevantModifiers) == .command,
+                  event.keyCode == kVK_ANSI_V, let image = ClipboardImage.read(from: .general)
+            else { return event }
+            self.recognize(image)
+            return nil
+        }
         view.window?.makeFirstResponder(field)
     }
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
+        if let pasteMonitor {
+            NSEvent.removeMonitor(pasteMonitor)
+            self.pasteMonitor = nil
+        }
+        cancelRecognition()
         shortcutRecorder.stopRecording()
     }
 
     func prefill(_ text: String?) {
         _ = view
+        cancelRecognition()
+        isImageQuery = false
         field.stringValue = normalized(text)
         view.window?.makeFirstResponder(field)
     }
 
     func search(_ query: String) {
         _ = view
+        cancelRecognition()
+        isImageQuery = false
         field.stringValue = query
         guard !query.isEmpty, let url = bkrsURL(for: query) else { return }
         setSettingsVisible(false)
@@ -587,6 +629,7 @@ final class SearchViewController: NSViewController, WKNavigationDelegate, WKUIDe
     func setSettingsVisible(_ visible: Bool) {
         _ = view
         if visible {
+            cancelRecognition()
             syncSliders()
         } else {
             shortcutRecorder.stopRecording()
@@ -596,12 +639,87 @@ final class SearchViewController: NSViewController, WKNavigationDelegate, WKUIDe
         gearButton.state = visible ? .on : .off
     }
 
+    private func showImageHint(_ message: String) {
+        imageHint.stringValue = message
+        imageHint.isHidden = message.isEmpty
+    }
+
+    private func cancelRecognition() {
+        recognition?.cancel()
+        recognition = nil
+        showImageHint("")
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        cancelRecognition()
+        if field.stringValue.isEmpty { isImageQuery = false }
+    }
+
+    // AppKit resets the selection before sending the field's Return action.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+        guard isImageQuery, command == #selector(NSResponder.insertNewline(_:)),
+              !textView.hasMarkedText() else { return false }
+        submit()
+        return true
+    }
+
+    @objc private func pastePhoto() {
+        guard let image = ClipboardImage.read(from: .general) else {
+            cancelRecognition()
+            showImageHint("Сначала скопируй фото или снимок экрана.")
+            return
+        }
+        setSettingsVisible(false)
+        recognize(image)
+    }
+
+    private func recognize(_ image: ClipboardImage) {
+        cancelRecognition()
+        showImageHint("Распознаю иероглифы…")
+        recognition = Task { [weak self] in
+            do {
+                let text = try await image.recognizeChinese()
+                guard let self, !Task.isCancelled else { return }
+                self.recognition = nil
+                guard !text.isEmpty else {
+                    self.showImageHint("Иероглифы не найдены. Попробуй другое фото.")
+                    return
+                }
+                self.isImageQuery = true
+                self.field.stringValue = text
+                self.view.window?.makeFirstResponder(self.field)
+                self.field.selectText(nil)
+                self.showImageHint(text.count > maxQueryLength ? self.lengthHint : "Нажми Enter для поиска или выдели нужное слово.")
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.recognition = nil
+                self?.showImageHint("Не удалось распознать фото. Попробуй другое.")
+            }
+        }
+    }
+
+    private var lengthHint: String {
+        "Выдели до \(maxQueryLength) знаков и нажми Enter."
+    }
+
     @objc private func toggleSettings() {
         setSettingsVisible(gearButton.state == .on)
     }
 
     @objc private func submit() {
-        search(normalized(field.stringValue))
+        guard recognition == nil else { return }
+        var query = field.stringValue
+        if isImageQuery {
+            if let editor = field.currentEditor(),
+               let range = Range(editor.selectedRange, in: query), !range.isEmpty {
+                query = String(query[range])
+            }
+            guard query.count <= maxQueryLength else {
+                showImageHint(lengthHint)
+                return
+            }
+        }
+        search(normalized(query))
     }
 
     override func cancelOperation(_ sender: Any?) {
